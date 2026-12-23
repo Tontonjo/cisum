@@ -1,11 +1,11 @@
-# Cisum v0.11.9 - docker compose deployment
+# Cisum v0.12.0 - docker compose deployment
 # 1. Set the music path below (read-only is fine) and PUID/PGID (run "id" to see yours).
 # 2. docker compose up -d --build
 # 3. Open http://<server>:6874 and create the admin account.
 services:
   cisum:
     build: .
-    image: cisum:0.11.9
+    image: cisum:0.12.0
     container_name: cisum
     restart: unless-stopped
     ports:
@@ -28,9 +28,15 @@ services:
       # Automatic database backups in ./data/backup (manual backups: Administration > Maintenance)
       # CISUM_BACKUP_SCHEDULE: "0 4 * * *"
       # CISUM_BACKUP_COUNT: "7"
-      # Artist biographies: create a free key at https://www.last.fm/api/account/create
+      # Artist pictures, biographies and album covers: Deezer, then iTunes (covers) and MusicBrainz (no key needed).
+      # Languages of the biographies, by order of preference, and iTunes store searched (two-letter country)
+      CISUM_DEEZER_LANGUAGE: "en"
+      CISUM_MUSICBRAINZ_LANGUAGE: "en"
+      CISUM_ITUNES_COUNTRY: "US"
+      # Last.fm scrobbling. Its biographies and covers need a paid Last.fm Pro account: add lastfm to the sources
       # CISUM_LASTFM_APIKEY: ""
       # CISUM_LASTFM_SECRET: ""
+      # CISUM_AGENTS: "deezer,itunes,musicbrainz,lastfm,listenbrainz"
     volumes:
       - ./data:/data
       - /srv/music:/music:ro

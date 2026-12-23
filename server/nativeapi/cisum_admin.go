@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -48,9 +49,9 @@ func (api *Router) addMeRoute(r chi.Router) {
 			"name":            user.Name,
 			"isAdmin":         user.IsAdmin,
 			"permissions":     permissions.Get(r.Context(), api.ds, user),
-			"sharingEnabled":  conf.Server.EnableSharing,
-			"downloadEnabled": conf.Server.EnableDownloads,
-			"radioDirectory":  conf.Server.RadioBrowser.Enabled,
+			"sharingEnabled":  conf.Server().EnableSharing,
+			"downloadEnabled": conf.Server().EnableDownloads,
+			"radioDirectory":  conf.Server().RadioBrowser.Enabled,
 		})
 	})
 }
@@ -118,7 +119,7 @@ func (api *Router) adminStatus(w http.ResponseWriter, r *http.Request) {
 			"cisum":     consts.CisumVersion,
 			"navidrome": consts.Version,
 			"go":        runtime.Version(),
-			"ffmpeg":    ff.Version(),
+			"ffmpeg":    ff.Version(ctx),
 		},
 		"startedAt":  consts.ServerStart,
 		"library":    stats,
@@ -129,22 +130,24 @@ func (api *Router) adminStatus(w http.ResponseWriter, r *http.Request) {
 		"cache":      cacheFolders(),
 		"imageCache": api.imageCacheInfo(ctx),
 		"backups":    listBackups(),
-		"backupDir":  conf.Server.Backup.Path.String(),
+		"backupDir":  conf.Server().Backup.Path.String(),
 		"features": map[string]any{
-			"sharing":        conf.Server.EnableSharing,
-			"downloads":      conf.Server.EnableDownloads,
-			"lrclib":         conf.Server.LRCLib.Enabled,
-			"waveform":       conf.Server.Waveform.Enabled,
-			"lastfm":         conf.Server.LastFM.Enabled && conf.Server.LastFM.ApiKey != "",
-			"deezer":         conf.Server.Deezer.Enabled,
-			"scanSchedule":   conf.Server.Scanner.Schedule,
-			"watcher":        conf.Server.Scanner.Enabled && conf.Server.Scanner.WatcherWait > 0,
-			"watcherWait":    conf.Server.Scanner.WatcherWait.Seconds(),
+			"sharing":        conf.Server().EnableSharing,
+			"downloads":      conf.Server().EnableDownloads,
+			"lrclib":         conf.Server().LRCLib.Enabled,
+			"waveform":       conf.Server().Waveform.Enabled,
+			"lastfm":         agentEnabled("lastfm", conf.Server().LastFM.Enabled && conf.Server().LastFM.ApiKey != ""),
+			"deezer":         agentEnabled("deezer", conf.Server().Deezer.Enabled),
+			"itunes":         agentEnabled("itunes", conf.Server().ITunes.Enabled),
+			"musicbrainz":    agentEnabled("musicbrainz", conf.Server().MusicBrainz.Enabled),
+			"scanSchedule":   conf.Server().Scanner.Schedule,
+			"watcher":        conf.Server().Scanner.Enabled && conf.Server().Scanner.WatcherWait > 0,
+			"watcherWait":    conf.Server().Scanner.WatcherWait.Seconds(),
 			"ffmpeg":         ff.IsAvailable(),
-			"musicFolder":    conf.Server.MusicFolder,
-			"dataFolder":     conf.Server.DataFolder.String(),
-			"backupSchedule": conf.Server.Backup.Schedule,
-			"backupCount":    conf.Server.Backup.Count,
+			"musicFolder":    conf.Server().MusicFolder,
+			"dataFolder":     conf.Server().DataFolder.String(),
+			"backupSchedule": conf.Server().Backup.Schedule,
+			"backupCount":    conf.Server().Backup.Count,
 		},
 	})
 }
@@ -222,7 +225,7 @@ func (api *Router) setImageCacheSize(w http.ResponseWriter, r *http.Request) {
 
 // cacheFolders measures each subfolder of the cache folder.
 func cacheFolders() []folderInfo {
-	root := conf.Server.CacheFolder.String()
+	root := conf.Server().CacheFolder.String()
 	entries, err := os.ReadDir(root)
 	if err != nil {
 		return nil
@@ -248,7 +251,7 @@ func cacheFolders() []folderInfo {
 }
 
 func listBackups() []backupInfo {
-	dir := conf.Server.Backup.Path.String()
+	dir := conf.Server().Backup.Path.String()
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil
@@ -368,7 +371,7 @@ func (api *Router) maintenanceTask(action string) (func(context.Context) (string
 			return nil, false, false
 		}
 		return func(context.Context) (string, error) {
-			return "Cache cleared", removeWithProgress(filepath.Join(conf.Server.CacheFolder.String(), sub))
+			return "Cache cleared", removeWithProgress(filepath.Join(conf.Server().CacheFolder.String(), sub))
 		}, true, true
 	}
 	return nil, false, false
@@ -376,7 +379,7 @@ func (api *Router) maintenanceTask(action string) (func(context.Context) (string
 
 // dbFileBytes returns the database path and its size on disk, WAL and shared-memory files included.
 func dbFileBytes() (string, int64) {
-	dbPath := strings.SplitN(conf.Server.DbPath, "?", 2)[0]
+	dbPath := strings.SplitN(conf.Server().DbPath, "?", 2)[0]
 	var total int64
 	for _, suffix := range []string{"", "-wal", "-shm"} {
 		if st, err := os.Stat(dbPath + suffix); err == nil {
@@ -596,4 +599,9 @@ func (api *Router) editablePlaylists(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	_ = rest.RespondWithJSON(w, http.StatusOK, ids)
+}
+
+// agentEnabled tells whether an information source is enabled and listed in the Agents option.
+func agentEnabled(name string, enabled bool) bool {
+	return enabled && slices.Contains(strings.Split(conf.Server().Agents, ","), name)
 }

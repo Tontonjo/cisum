@@ -1,4 +1,4 @@
-# Cisum v0.10.2
+# Cisum v0.12.0
 .DS_Store
 .idea
 .vscode
@@ -17,3 +17,5 @@ webui/build/*
 !webui/build/.gitkeep
 /plugins/testdata/.wazero-cache/
 /plugins/testdata/*.stage/
+*.ndp
+/ndpgen

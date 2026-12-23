@@ -24,6 +24,12 @@ const authBaseURL = "https://auth.deezer.com"
 // and no rate-limit headers, so the body code is the only signal.
 const errCodeQuota = 4
 
+// Codes of an API that asks for an account (Cisum, see apiClosed).
+const (
+	errCodePermission   = 200
+	errCodeTokenInvalid = 300
+)
+
 type deezerError struct {
 	Type    string `json:"type"`
 	Message string `json:"message"`
@@ -39,13 +45,16 @@ type httpDoer interface {
 }
 
 type client struct {
-	httpDoer httpDoer
-	jwt      jwtToken
+	httpDoer  httpDoer
+	probeDoer httpDoer
+	jwt       jwtToken
 }
 
-func newClient(hc httpDoer) *client {
+// newClient's probe must not follow redirects: isPlaceholderImage reads the redirect itself.
+func newClient(hc, probe httpDoer) *client {
 	return &client{
-		httpDoer: hc,
+		httpDoer:  hc,
+		probeDoer: probe,
 	}
 }
 
@@ -54,7 +63,7 @@ func (c *client) searchArtists(ctx context.Context, name string, limit int) ([]A
 	params.Add("q", name)
 	params.Add("order", "RANKING")
 	params.Add("limit", strconv.Itoa(limit))
-	req, err := http.NewRequestWithContext(ctx, "GET", apiBaseURL+"/search/artist", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiBaseURL+"/search/artist", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -70,6 +79,54 @@ func (c *client) searchArtists(ctx context.Context, name string, limit int) ([]A
 		return nil, agents.ErrNotFound
 	}
 	return results.Data, nil
+}
+
+func (c *client) searchAlbums(ctx context.Context, artist, album string, limit int) ([]Album, error) {
+	params := url.Values{}
+	params.Add("q", fmt.Sprintf(`artist:"%s" album:"%s"`, artist, album))
+	params.Add("limit", strconv.Itoa(limit))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiBaseURL+"/search/album", nil)
+	if err != nil {
+		return nil, err
+	}
+	req.URL.RawQuery = params.Encode()
+
+	var results SearchAlbumResults
+	err = c.makeRequest(req, &results)
+	if err != nil {
+		return nil, err
+	}
+
+	if len(results.Data) == 0 {
+		return nil, agents.ErrNotFound
+	}
+	return results.Data, nil
+}
+
+// emptyImagePath is the image id (md5 of "") that Deezer's CDN redirects to when an id has no picture.
+const emptyImagePath = "/d41d8cd98f00b204e9800998ecf8427e/"
+
+func (c *client) isPlaceholderImage(ctx context.Context, imageURL string) (bool, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, imageURL, nil)
+	if err != nil {
+		return false, err
+	}
+	resp, err := c.probeDoer.Do(req)
+	if err != nil {
+		return false, err
+	}
+	defer resp.Body.Close()
+	location := resp.Header.Get("Location")
+	switch {
+	case resp.StatusCode == http.StatusOK:
+		return false, nil
+	case resp.StatusCode >= 300 && resp.StatusCode < 400 && strings.Contains(location, emptyImagePath):
+		return true, nil
+	case resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable:
+		return false, errors.Join(fmt.Errorf("deezer image probe: status %d", resp.StatusCode), agents.ErrRetryLater)
+	default:
+		return false, fmt.Errorf("deezer image probe: unexpected status %d (location %q)", resp.StatusCode, location)
+	}
 }
 
 func (c *client) makeRequest(req *http.Request, response any) error {
@@ -90,11 +147,21 @@ func (c *client) makeRequest(req *http.Request, response any) error {
 	if err := parseBodyError(data); err != nil {
 		return err
 	}
-	if resp.StatusCode != 200 {
-		return fmt.Errorf("deezer http status: (%d)", resp.StatusCode)
+	if resp.StatusCode != http.StatusOK {
+		err := fmt.Errorf("deezer http status: (%d)", resp.StatusCode)
+		if apiClosed(resp.StatusCode) {
+			return errors.Join(err, &agents.RetryLaterError{RetryIn: agents.MaxRetryIn})
+		}
+		return err
 	}
 
 	return json.Unmarshal(data, response)
+}
+
+// apiClosed tells whether the status refuses anonymous access (Cisum). Deezer may end it in January 2027: the
+// agent is then left alone for an hour at a time, so the next sources answer without waiting for it.
+func apiClosed(status int) bool {
+	return status == http.StatusUnauthorized || status == http.StatusForbidden || status == http.StatusGone
 }
 
 // parseBodyError returns the error Deezer reported in the body, or nil when it reported none.
@@ -107,6 +174,8 @@ func parseBodyError(data []byte) error {
 		return nil
 	case body.Error.Code == errCodeQuota:
 		return errors.Join(body.Error, agents.ErrRetryLater)
+	case body.Error.Code == errCodePermission || body.Error.Code == errCodeTokenInvalid:
+		return errors.Join(body.Error, &agents.RetryLaterError{RetryIn: agents.MaxRetryIn})
 	default:
 		return body.Error
 	}
@@ -129,7 +198,7 @@ func (c *client) getArtist(ctx context.Context, artistID int) (*Artist, error) {
 }
 
 func (c *client) getRelatedArtists(ctx context.Context, artistID int) ([]Artist, error) {
-	req, err := http.NewRequestWithContext(ctx, "GET", fmt.Sprintf("%s/artist/%d/related", apiBaseURL, artistID), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("%s/artist/%d/related", apiBaseURL, artistID), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -146,7 +215,7 @@ func (c *client) getRelatedArtists(ctx context.Context, artistID int) ([]Artist,
 func (c *client) getTopTracks(ctx context.Context, artistID int, limit int) ([]Track, error) {
 	params := url.Values{}
 	params.Add("limit", strconv.Itoa(limit))
-	req, err := http.NewRequestWithContext(ctx, "GET", fmt.Sprintf("%s/artist/%d/top", apiBaseURL, artistID), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("%s/artist/%d/top", apiBaseURL, artistID), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -190,7 +259,7 @@ func (c *client) getArtistBio(ctx context.Context, artistID int, lang string) (s
 		return "", err
 	}
 
-	req, err := http.NewRequestWithContext(ctx, "POST", pipeAPIURL, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, pipeAPIURL, bytes.NewReader(body))
 	if err != nil {
 		return "", err
 	}
@@ -206,7 +275,7 @@ func (c *client) getArtistBio(ctx context.Context, artistID int, lang string) (s
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode != 200 {
+	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("deezer: failed to fetch biography: %s", resp.Status)
 	}
 

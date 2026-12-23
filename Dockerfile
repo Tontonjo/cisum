@@ -1,9 +1,9 @@
-# Cisum v0.11.9 - Docker image (single platform, built on the target machine).
+# Cisum v0.12.0 - Docker image (single platform, built on the target machine).
 # Build:  docker compose build      (or: docker build -t cisum .)
 # Works with the legacy builder and with BuildKit (no BuildKit-only options).
 
 ########## Cisum web player (served at /web)
-FROM node:22-alpine AS webui
+FROM node:24-alpine AS webui
 WORKDIR /app
 COPY webui/package.json webui/package-lock.json ./
 RUN npm ci
@@ -19,18 +19,18 @@ RUN go mod download
 COPY . .
 COPY --from=webui /build ./webui/build
 # Upstream Navidrome revision this fork is based on (shown as "based on Navidrome ...")
-ARG GIT_SHA=56cc32a
-ARG GIT_TAG=master
+ARG GIT_SHA=759695a
+ARG GIT_TAG=v0.66.0
 RUN CGO_ENABLED=1 go build -tags="$(sh ./release/build-tags.sh)" -ldflags="-w -s \
       -X github.com/navidrome/navidrome/consts.gitSha=${GIT_SHA} \
       -X github.com/navidrome/navidrome/consts.gitTag=${GIT_TAG}" \
       -o /out/cisum .
 
 ########## Final image
-FROM alpine:3.22
+FROM alpine:3.25
 LABEL org.opencontainers.image.title="Cisum" \
       org.opencontainers.image.description="Music server with Subsonic API, based on Navidrome" \
-      org.opencontainers.image.version="0.11.9"
+      org.opencontainers.image.version="0.12.0"
 
 # ffmpeg: transcoding and waveforms. libwebp: native WebP artwork encoding.
 # su-exec: drops root privileges after preparing the data folder (see docker-entrypoint.sh)

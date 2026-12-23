@@ -40,7 +40,7 @@ type lrclibEntry struct {
 }
 
 func fromLRCLib(ctx context.Context, mf *model.MediaFile) (model.LyricList, error) {
-	if !conf.Server.LRCLib.Enabled || mf.Title == "" || mf.Artist == "" {
+	if !conf.Server().LRCLib.Enabled || mf.Title == "" || mf.Artist == "" {
 		return nil, nil
 	}
 	entry, err := lrclibCached(mf.ID)
@@ -76,7 +76,7 @@ func lrclibFetch(ctx context.Context, mf *model.MediaFile) (*lrclibEntry, error)
 	if mf.Duration > 0 {
 		q.Set("duration", strconv.Itoa(int(mf.Duration+0.5)))
 	}
-	endpoint := strings.TrimSuffix(conf.Server.LRCLib.BaseURL, "/") + "/api/get?" + q.Encode()
+	endpoint := strings.TrimSuffix(conf.Server().LRCLib.BaseURL, "/") + "/api/get?" + q.Encode()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return nil, err
@@ -104,7 +104,7 @@ func lrclibFetch(ctx context.Context, mf *model.MediaFile) (*lrclibEntry, error)
 }
 
 func lrclibCachePath(id string) string {
-	return filepath.Join(conf.Server.CacheFolder.String(), "lyrics", "lrclib", id+".json")
+	return filepath.Join(conf.Server().CacheFolder.String(), "lyrics", "lrclib", id+".json")
 }
 
 // lrclibCached returns a cached entry, or an error when absent or expired.

@@ -1,5 +1,5 @@
 // Cisum web player v0.11.4 - Artist page: picture, biography, top songs and albums.
-// Admins can choose the right Deezer / Last.fm artist when a namesake was picked (ArtistMatchDialog).
+// Admins can choose the right Deezer / MusicBrainz / Last.fm artist when a namesake was picked (ArtistMatchDialog).
 // The header is drawn at once from the link's preview (api/preload.js) while the albums load.
 import { useState } from 'react'
 import { useParams } from 'react-router-dom'

@@ -110,8 +110,10 @@ export default function OverviewTab() {
           {feature(f.downloads, 'Downloads')}
           {feature(f.lrclib, 'Online lyrics (LRCLIB)')}
           {feature(f.waveform, 'Waveforms')}
-          {feature(f.lastfm, 'Last.fm biographies')}
-          {feature(f.deezer, 'Deezer artist images')}
+          {feature(f.deezer, 'Deezer (artists, covers)')}
+          {feature(f.itunes, 'iTunes (covers)')}
+          {feature(f.musicbrainz, 'MusicBrainz / Wikipedia (artists, covers)')}
+          {feature(f.lastfm, 'Last.fm (artists, covers)')}
         </Box>
         <Typography variant="caption" color="text.secondary" component="p" sx={{ mt: 1.5 }}>
           These options are set with CISUM_ environment variables in docker-compose.yml.

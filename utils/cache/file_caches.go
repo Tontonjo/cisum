@@ -53,8 +53,8 @@ type ReadFunc func(ctx context.Context, item Item) (io.Reader, error)
 // FileCache is designed to cache data on the filesystem to improve performance by avoiding repeated data
 // retrieval operations.
 //
-// Errors are handled gracefully. If the cache is not initialized or an error occurs during data
-// retrieval, it will log the error and proceed without caching.
+// While the cache is initializing or disabled, Get reads straight from the source. Retrieval errors
+// go to the caller, and nothing is cached.
 type FileCache interface {
 
 	// Get retrieves data from the cache. This method checks if the data is already cached. If it is, it
@@ -265,6 +265,14 @@ type CachedStream struct {
 	Cached bool
 }
 
+// Size returns the length of a fully written cache hit, or -1 when the length is not known yet.
+func (s *CachedStream) Size() int64 {
+	if sr, ok := s.Reader.(*io.SectionReader); ok {
+		return sr.Size()
+	}
+	return -1
+}
+
 func (s *CachedStream) Close() error {
 	if s.Closer != nil {
 		return s.Closer.Close()
@@ -336,14 +344,14 @@ func newFSCache(name, cacheSize, cacheFolder string, maxItems int) (fscache.Cach
 		size = consts.DefaultCacheSize
 	}
 	if size == 0 && !unlimited {
-		log.Warn(fmt.Sprintf("%s cache disabled", name))
+		log.Warn(name + " cache disabled")
 		return nil, nil, nil, nil
 	}
 
 	// Cisum: an unlimited cache keeps size 0 in the haunter, which then only checks maxItems.
 	lru := newFileHaunter(name, maxItems, size, consts.DefaultCacheCleanUpInterval)
 	h := fscache.NewLRUHaunterStrategy(lru)
-	cacheFolder = filepath.Join(conf.Server.CacheFolder.MustPath(), cacheFolder)
+	cacheFolder = filepath.Join(conf.Server().CacheFolder.MustPath(), cacheFolder)
 
 	maxSizeLog := humanize.Bytes(size)
 	if unlimited {

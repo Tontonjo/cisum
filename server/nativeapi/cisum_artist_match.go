@@ -1,4 +1,4 @@
-// Cisum v0.11.4 - Manual artist matching (admin): lists the provider artists (Deezer, Last.fm) matching a
+// Cisum v0.12.0 - Manual artist matching (admin): lists the provider artists (Deezer, MusicBrainz, Last.fm) matching a
 // name, and saves which one is right for a local artist when the automatic match by name picked a homonym.
 // Routes (mounted under /cisum/admin, admin only):
 //
@@ -24,7 +24,7 @@ import (
 
 const artistMatchLimit = 15
 
-var providerLabels = map[string]string{"deezer": "Deezer", "lastfm": "Last.fm"}
+var providerLabels = map[string]string{"deezer": "Deezer", "lastfm": "Last.fm", "musicbrainz": "MusicBrainz"}
 
 type artistMatchProvider struct {
 	Agent      string                   `json:"agent"`

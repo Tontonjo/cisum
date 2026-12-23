@@ -3,8 +3,8 @@ package playlists
 import (
 	"context"
 	"errors"
-	"github.com/Masterminds/squirrel"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,10 +13,33 @@ import (
 	"github.com/deluan/rest"
 	"github.com/navidrome/navidrome/conf"
 	"github.com/navidrome/navidrome/consts"
+	"github.com/navidrome/navidrome/db/sqlb"
 	"github.com/navidrome/navidrome/log"
 	"github.com/navidrome/navidrome/model"
 	"github.com/navidrome/navidrome/model/request"
 )
+
+// MaxTracksPerRequest is how many tracks one API request may add or set; 0 means no limit.
+// Native album, artist and disc ids are not counted: their expansion is bounded by the library size.
+func MaxTracksPerRequest() int {
+	return max(conf.Server().DevMaxPlaylistTracksPerRequest, 0)
+}
+
+// TooManyTracks reports whether n tracks exceed MaxTracksPerRequest.
+func TooManyTracks(n int) bool {
+	limit := MaxTracksPerRequest()
+	return limit > 0 && n > limit
+}
+
+// MaxRequestBytes is a body limit that grows with MaxTracksPerRequest, so raising the track limit is not undone by a 413.
+// It never goes below floor, and there is no limit when the track limit is 0.
+func MaxRequestBytes(floor, perTrack int64) int64 {
+	tracks := MaxTracksPerRequest()
+	if tracks == 0 {
+		return math.MaxInt64
+	}
+	return max(floor, int64(tracks)*perTrack)
+}
 
 type Playlists interface {
 	// Reads
@@ -55,7 +78,7 @@ type Playlists interface {
 }
 
 // ImageUploadService is a local interface satisfied by artwork.Uploader.
-// Defined here to avoid an import cycle between core/artwork and core/playlists.
+// It keeps core/playlists from depending on core/artwork.
 type ImageUploadService interface {
 	SetImage(ctx context.Context, entityType string, entityID string, name string, oldPath string, reader io.Reader, ext string) (filename string, err error)
 	RemoveImage(ctx context.Context, path string) error
@@ -75,12 +98,14 @@ func NewPlaylists(ds model.DataStore, imgUpload ImageUploadService) Playlists {
 }
 
 func InPath(folder model.Folder) bool {
-	if conf.Server.PlaylistsPath == "" {
+	if conf.Server().PlaylistsPath == "" {
 		return true
 	}
 	rel, _ := filepath.Rel(folder.LibraryPath, folder.AbsolutePath())
-	for path := range strings.SplitSeq(conf.Server.PlaylistsPath, string(filepath.ListSeparator)) {
-		if match, _ := doublestar.Match(path, rel); match {
+	// doublestar splits only on / and treats \ as an escape, so normalize OS separators first.
+	rel = filepath.ToSlash(rel)
+	for path := range strings.SplitSeq(conf.Server().PlaylistsPath, string(filepath.ListSeparator)) {
+		if match, _ := doublestar.Match(conf.NormalizePlaylistsPattern(path), rel); match {
 			return true
 		}
 	}
@@ -126,6 +151,8 @@ func (s *playlists) Tracks(ctx context.Context, id string) (model.PlaylistTrackR
 // playlist (when playlistId is provided). This matches the Subsonic createPlaylist semantics.
 func (s *playlists) Create(ctx context.Context, playlistId string, name string, ids []string) (string, error) {
 	usr, _ := request.UserFrom(ctx)
+	// Cisum: editors may replace the songs too. Read before the transaction, which would block this query.
+	isEditor := playlistId != "" && IsEditor(ctx, playlistId, usr.ID)
 	err := s.ds.WithTxImmediate(func(tx model.DataStore) error {
 		var pls *model.Playlist
 		var err error
@@ -136,8 +163,7 @@ func (s *playlists) Create(ctx context.Context, playlistId string, name string, 
 				return err
 			}
 			// Ownership first: a non-owner must get ErrNotAuthorized, not a read-only conflict.
-			// Cisum: editors may replace the songs too.
-			if !usr.IsAdmin && pls.OwnerID != usr.ID && !IsEditor(ctx, playlistId, usr.ID) {
+			if !pls.WritableBy(usr) && !isEditor {
 				return model.ErrNotAuthorized
 			}
 			if !pls.TracksEditable() {
@@ -206,14 +232,21 @@ func (s *playlists) Update(ctx context.Context, playlistID string,
 
 		if len(idxToRemove) > 0 {
 			tracksRepo := repo.Tracks(ctx, playlistID, false)
-			// Cisum: indices sent by Subsonic clients refer to the visible (non-missing) tracks,
-			// so they are mapped to the real playlist positions before deleting.
-			positions, err := visiblePositions(ctx, tracksRepo, idxToRemove)
+			// Indexes refer to GetWithTracks' list, which hides missing and inaccessible-library tracks.
+			visible, err := tracksRepo.GetPositionIDs(ctx, model.QueryOptions{Sort: "id", Filters: sqlb.Eq{"missing": false}})
 			if err != nil {
 				return err
 			}
-			if err := tracksRepo.Delete(ctx, positions...); err != nil {
-				return err
+			positions := make([]string, 0, len(idxToRemove))
+			for _, idx := range idxToRemove {
+				if idx >= 0 && idx < len(visible) {
+					positions = append(positions, visible[idx])
+				}
+			}
+			if len(positions) > 0 {
+				if err := tracksRepo.Delete(ctx, positions...); err != nil {
+					return err
+				}
 			}
 			if len(idsToAdd) > 0 {
 				if _, err := tracksRepo.Add(ctx, idsToAdd); err != nil {
@@ -245,7 +278,7 @@ func (s *playlists) checkWritable(ctx context.Context, id string) (*model.Playli
 		return nil, err
 	}
 	usr, _ := request.UserFrom(ctx)
-	if !usr.IsAdmin && pls.OwnerID != usr.ID {
+	if !pls.WritableBy(usr) {
 		return nil, model.ErrNotAuthorized
 	}
 	return pls, nil
@@ -391,21 +424,6 @@ func (s *playlists) RemoveImage(ctx context.Context, playlistID string) error {
 }
 
 // --- Cisum: missing tracks retention helpers ---
-
-// visiblePositions converts 0-based indices over the non-missing tracks into playlist position IDs.
-func visiblePositions(ctx context.Context, tracksRepo model.PlaylistTrackRepository, idx []int) ([]string, error) {
-	visible, err := tracksRepo.GetAll(ctx, model.QueryOptions{Sort: "id", Filters: squirrel.Eq{"f.missing": false}})
-	if err != nil {
-		return nil, err
-	}
-	positions := make([]string, 0, len(idx))
-	for _, i := range idx {
-		if i >= 0 && i < len(visible) {
-			positions = append(positions, visible[i].ID)
-		}
-	}
-	return positions, nil
-}
 
 // keepMissingTracks re-inserts the playlist's missing tracks into a new list of ids. Each missing
 // track stays right after the visible track that preceded it; if that track is gone, it goes last.

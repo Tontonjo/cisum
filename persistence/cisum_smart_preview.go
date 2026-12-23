@@ -3,9 +3,8 @@ package persistence
 
 import (
 	"context"
-	"errors"
 
-	. "github.com/Masterminds/squirrel"
+	. "github.com/navidrome/navidrome/db/sqlb"
 	"github.com/navidrome/navidrome/model"
 	"github.com/navidrome/navidrome/model/criteria"
 )
@@ -24,32 +23,30 @@ func (r *playlistRepository) PreviewSmartPlaylist(ctx context.Context, rules cri
 
 	// Songs matching the rules, before limit and offset
 	countSq := Select("count(*) as count").From("media_file")
-	countSq = rulesSQL.applyExpressionJoins(countSq, usr.ID)
+	countSq = rulesSQL.applyFilterJoins(countSq, rulesSQL.expressionJoins(), usr.ID)
 	countSq = r.applyLibraryFilter(ctx, countSq, "media_file").Where(cond)
-	var res struct{ Count int64 }
-	if err = r.queryOne(ctx, countSq, &res); err != nil {
+	matching, err := r.queryValue[int64](ctx, countSq)
+	if err != nil {
 		return 0, nil, err
 	}
-	rulesSQL.ResolveLimit(res.Count)
+	rulesSQL.ResolveLimit(matching)
 
-	total := max(res.Count-int64(rulesSQL.Offset), 0)
-	if rulesSQL.Limit > 0 {
-		total = min(total, int64(rulesSQL.Limit))
+	total := matching
+	if rulesSQL.Limit > 0 { // a refresh ignores the offset without a limit
+		total = min(max(matching-int64(rulesSQL.Offset), 0), int64(rulesSQL.Limit))
 	}
 	take := min(int64(maxIDs), total)
 	if take <= 0 {
 		return total, []string{}, nil
 	}
 
-	idSq := Select("media_file.id").From("media_file")
-	idSq = rulesSQL.applyRequiredJoins(idSq, usr.ID)
-	idSq = r.applyLibraryFilter(ctx, idSq, "media_file").Where(cond)
-	if order := rulesSQL.orderBy(); order != "" {
-		idSq = idSq.OrderBy(order)
+	// The very query of a refresh, so songs with equal sort values come in the same order
+	sq, err := r.buildSmartPlaylistQuery(ctx, &model.Playlist{}, rulesSQL, usr.ID)
+	if err != nil {
+		return 0, nil, err
 	}
-	idSq = idSq.Limit(uint64(take)).Offset(uint64(rulesSQL.Offset))
-	var ids []string
-	if err = r.queryAllSlice(ctx, idSq, &ids); err != nil && !errors.Is(err, model.ErrNotFound) {
+	ids, err := Expr("select media_file_id from (?) order by id limit ?", sq, take).Column[string](ctx, r.db)
+	if err != nil {
 		return 0, nil, err
 	}
 	return total, ids, nil

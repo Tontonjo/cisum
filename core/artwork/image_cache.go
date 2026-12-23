@@ -31,7 +31,7 @@ type imageCache struct {
 func GetImageCache() cache.FileCache {
 	return singleton.GetInstance(func() *imageCache {
 		return &imageCache{
-			FileCache: cache.NewFileCache("Image", conf.Server.ImageCacheSize, consts.ImageCacheDir, consts.DefaultImageCacheMaxItems,
+			FileCache: cache.NewFileCache("Image", conf.Server().ImageCacheSize, consts.ImageCacheDir, consts.DefaultImageCacheMaxItems,
 				func(ctx context.Context, arg cache.Item) (io.Reader, error) {
 					return arg.(artworkReader).Reader(ctx)
 				}),
@@ -54,9 +54,9 @@ func ImageCacheSizeEnv() string {
 
 // ApplyStoredImageCacheSize copies the size saved from the admin page into the configuration,
 // unless CISUM_IMAGECACHESIZE is set. It must run before the first GetImageCache call (startup),
-// which reads conf.Server.ImageCacheSize.
+// which reads conf.Server().ImageCacheSize.
 func ApplyStoredImageCacheSize(ctx context.Context, ds model.DataStore) {
-	configImageCacheSize = conf.Server.ImageCacheSize
+	configImageCacheSize = conf.Server().ImageCacheSize
 	stored, err := ds.Property().DefaultGet(ctx, consts.ImageCacheSizePropertyKey, "")
 	if err != nil || stored == "" {
 		return
@@ -70,8 +70,8 @@ func ApplyStoredImageCacheSize(ctx context.Context, ds model.DataStore) {
 		log.Warn(ctx, "Ignoring invalid image cache size saved from the admin page", "value", stored, err)
 		return
 	}
-	log.Info(ctx, "Using image cache size set from the admin page", "size", stored, "configValue", conf.Server.ImageCacheSize)
-	conf.Server.ImageCacheSize = stored
+	log.Info(ctx, "Using image cache size set from the admin page", "size", stored, "configValue", conf.Server().ImageCacheSize)
+	conf.Update(func(o *conf.Options) { o.ImageCacheSize = stored })
 }
 
 // configImageCacheSize is ImageCacheSize as configured (file or environment), before the admin value.
@@ -80,7 +80,7 @@ var configImageCacheSize string
 // ConfigImageCacheSize returns the configured ImageCacheSize, ignoring the admin page value.
 func ConfigImageCacheSize() string {
 	if configImageCacheSize == "" {
-		return conf.Server.ImageCacheSize
+		return conf.Server().ImageCacheSize
 	}
 	return configImageCacheSize
 }

@@ -12,10 +12,10 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/Masterminds/squirrel"
 	"github.com/deluan/rest"
 	"github.com/go-chi/chi/v5"
 	"github.com/navidrome/navidrome/db"
+	"github.com/navidrome/navidrome/db/sqlb"
 	"github.com/navidrome/navidrome/log"
 	"github.com/navidrome/navidrome/model"
 	"github.com/navidrome/navidrome/model/criteria"
@@ -97,24 +97,24 @@ func smartValues(w http.ResponseWriter, r *http.Request) {
 	usr, _ := request.UserFrom(ctx)
 	like := "%" + escapeLike(q) + "%"
 
-	var sq squirrel.SelectBuilder
+	var sq sqlb.SelectBuilder
 	switch {
 	case info.IsTag:
-		sq = squirrel.Select("distinct tag.tag_value").From("tag").
+		sq = sqlb.Select("distinct tag.tag_value").From("tag").
 			Join("library_tag on library_tag.tag_id = tag.id").
-			Where(squirrel.Eq{"tag.tag_name": info.Name()}).
-			Where("tag.tag_value like ? escape '\\'", like).
+			Where(sqlb.Eq{"tag.tag_name": info.Name()}).
+			Where(sqlb.Expr("tag.tag_value like ? escape '\\'", like)).
 			OrderBy("tag.tag_value collate nocase")
 		sq = whereUserLibrary(sq, "library_tag.library_id", usr)
 	case info.IsRole:
-		sq = squirrel.Select("distinct artist.name").From("artist").
+		sq = sqlb.Select("distinct artist.name").From("artist").
 			Join("library_artist on library_artist.artist_id = artist.id").
-			Where("artist.name like ? escape '\\'", like).
+			Where(sqlb.Expr("artist.name like ? escape '\\'", like)).
 			OrderBy("artist.name collate nocase")
 		sq = whereUserLibrary(sq, "library_artist.library_id", usr)
 	case info.Name() == "album":
-		sq = squirrel.Select("distinct media_file.album").From("media_file").
-			Where("media_file.album like ? escape '\\'", like).
+		sq = sqlb.Select("distinct media_file.album").From("media_file").
+			Where(sqlb.Expr("media_file.album like ? escape '\\'", like)).
 			OrderBy("media_file.album collate nocase")
 		sq = whereUserLibrary(sq, "media_file.library_id", usr)
 	default:
@@ -158,7 +158,7 @@ func (api *Router) smartPreview(w http.ResponseWriter, r *http.Request) {
 	}
 	songs := model.MediaFiles{}
 	if len(ids) > 0 {
-		files, err := api.ds.MediaFile().GetAll(ctx, model.QueryOptions{Filters: squirrel.Eq{"media_file.id": ids}})
+		files, err := api.ds.MediaFile().GetAll(ctx, model.QueryOptions{Filters: sqlb.Eq{"media_file.id": ids}})
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
@@ -178,19 +178,19 @@ func (api *Router) smartPreview(w http.ResponseWriter, r *http.Request) {
 }
 
 // whereUserLibrary restricts a query to the libraries of a regular user (administrators see all).
-func whereUserLibrary(sq squirrel.SelectBuilder, column string, usr model.User) squirrel.SelectBuilder {
+func whereUserLibrary(sq sqlb.SelectBuilder, column sqlb.SQL, usr model.User) sqlb.SelectBuilder {
 	if usr.IsAdmin {
 		return sq
 	}
-	return sq.Where(column+" in (select library_id from user_library where user_id = ?)", usr.ID)
+	return sq.Where(sqlb.Expr(column+" in (select library_id from user_library where user_id = ?)", usr.ID))
 }
 
-func queryStrings(ctx context.Context, sq squirrel.SelectBuilder) ([]string, error) {
-	query, args, err := sq.ToSql()
+func queryStrings(ctx context.Context, sq sqlb.SelectBuilder) ([]string, error) {
+	query, args, err := sq.ToSQL()
 	if err != nil {
 		return nil, err
 	}
-	rows, err := db.Db().QueryContext(ctx, query, args...)
+	rows, err := db.Db().QueryContext(ctx, string(query), args...)
 	if err != nil {
 		return nil, err
 	}

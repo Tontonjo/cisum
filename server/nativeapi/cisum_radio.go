@@ -81,13 +81,13 @@ func (api *Router) addRadioAdminRoutes(r chi.Router) {
 		_ = rest.RespondWithJSON(w, http.StatusOK, map[string]any{"ok": true, "info": info})
 	})
 	r.Get("/cisum/radio/directory", func(w http.ResponseWriter, r *http.Request) {
-		if !conf.Server.RadioBrowser.Enabled {
+		if !conf.Server().RadioBrowser.Enabled {
 			http.Error(w, "station directory is disabled", http.StatusNotImplemented)
 			return
 		}
 		q := r.URL.Query()
 		limit, _ := strconv.Atoi(q.Get("limit"))
-		list, err := radio.Search(r.Context(), conf.Server.RadioBrowser.BaseURL,
+		list, err := radio.Search(r.Context(), conf.Server().RadioBrowser.BaseURL,
 			radio.Query{Name: q.Get("name"), Tag: q.Get("tag"), Country: q.Get("country"), Limit: limit})
 		if err != nil {
 			log.Warn(r.Context(), "Radio directory search failed", err)
@@ -97,11 +97,11 @@ func (api *Router) addRadioAdminRoutes(r chi.Router) {
 		_ = rest.RespondWithJSON(w, http.StatusOK, list)
 	})
 	r.Get("/cisum/radio/countries", func(w http.ResponseWriter, r *http.Request) {
-		if !conf.Server.RadioBrowser.Enabled {
+		if !conf.Server().RadioBrowser.Enabled {
 			http.Error(w, "station directory is disabled", http.StatusNotImplemented)
 			return
 		}
-		list, err := radio.Countries(r.Context(), conf.Server.RadioBrowser.BaseURL)
+		list, err := radio.Countries(r.Context(), conf.Server().RadioBrowser.BaseURL)
 		if err != nil {
 			http.Error(w, "radio directory unreachable: "+err.Error(), http.StatusBadGateway)
 			return

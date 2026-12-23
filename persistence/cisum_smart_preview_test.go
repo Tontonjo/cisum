@@ -18,7 +18,7 @@ var _ = Describe("PlaylistRepository - Cisum smart playlist preview", func() {
 
 	BeforeEach(func() {
 		ctx = request.WithUser(log.NewContext(GinkgoT().Context()), model.User{ID: "userid", UserName: "userid", IsAdmin: true})
-		repo = NewPlaylistRepository(GetDBXBuilder())
+		repo = newSQLStore(testDB()).Playlist()
 	})
 
 	// The preview must return what a real refresh puts in the playlist
@@ -36,20 +36,21 @@ var _ = Describe("PlaylistRepository - Cisum smart playlist preview", func() {
 		for i, t := range refreshed.Tracks {
 			refreshedIDs[i] = t.MediaFileID
 		}
+		Expect(refreshedIDs).ToNot(BeEmpty())
 		Expect(count).To(BeEquivalentTo(len(refreshedIDs)))
 		Expect(ids).To(Equal(refreshedIDs))
 	}
 
 	It("matches a refresh without limit", func() {
-		matchesRefresh(criteria.Criteria{Expression: criteria.All{criteria.Gt{"duration": 0}}, Sort: "title"})
+		matchesRefresh(criteria.Criteria{Expression: criteria.All{criteria.Contains{"title": "a"}}, Sort: "title"})
 	})
 
 	It("matches a refresh with a limit and a descending sort", func() {
-		matchesRefresh(criteria.Criteria{Expression: criteria.Any{criteria.Gt{"duration": 0}}, Sort: "-year,title", Limit: 2})
+		matchesRefresh(criteria.Criteria{Expression: criteria.Any{criteria.Contains{"title": "a"}}, Sort: "-year,title", Limit: 2})
 	})
 
 	It("caps the returned ids but still reports the full count", func() {
-		rules := criteria.Criteria{Expression: criteria.All{criteria.Gt{"duration": 0}}}
+		rules := criteria.Criteria{Expression: criteria.All{criteria.Contains{"title": "a"}}}
 		count, ids, err := repo.PreviewSmartPlaylist(ctx, rules, 1)
 		Expect(err).ToNot(HaveOccurred())
 		Expect(count).To(BeNumerically(">", 1))

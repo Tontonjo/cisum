@@ -82,7 +82,7 @@ func IsCustomTag(name string) bool {
 }
 
 func cisumTagsPath() string {
-	folder := conf.Server.DataFolder.String()
+	folder := conf.Server().DataFolder.String()
 	if folder == "" {
 		return ""
 	}
@@ -270,7 +270,7 @@ func addCisumTagMappings(m *mappingsConf) {
 	for name := range m.Additional {
 		reservedTagNames[strings.ToLower(string(name))] = struct{}{}
 	}
-	for name := range conf.Server.Tags {
+	for name := range conf.Server().Tags {
 		reservedTagNames[strings.ToLower(name)] = struct{}{}
 	}
 	for _, name := range criteriaFieldNames() {

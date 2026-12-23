@@ -3,8 +3,9 @@ package conf
 import (
 	"cmp"
 	"encoding"
-	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"math"
 	"net/url"
 	"os"
@@ -28,9 +29,10 @@ import (
 	"github.com/navidrome/navidrome/utils/run"
 	"github.com/navidrome/navidrome/utils/slice"
 	"github.com/spf13/viper"
+	"golang.org/x/net/http/httpguts"
 )
 
-type configOptions struct {
+type Options struct {
 	ConfigFile                      string `conf:"-"`
 	Address                         string
 	Port                            int
@@ -51,6 +53,7 @@ type configOptions struct {
 	TLSKey                          string
 	UILoginBackgroundURL            string
 	UIWelcomeMessage                string
+	HidePasswordLogin               bool
 	MaxSidebarPlaylists             int
 	EnableTranscodingConfig         bool
 	EnableDownloads                 bool
@@ -71,7 +74,7 @@ type configOptions struct {
 	DefaultDownsamplingFormat       string
 	Search                          searchOptions  `json:",omitzero"`
 	Matcher                         matcherOptions `json:",omitzero"`
-	RecentlyAddedByModTime          bool
+	RecentlyAddedBy                 string
 	PreferSortTags                  bool
 	EnableNaturalSorting            bool
 	IgnoredArticles                 string
@@ -90,6 +93,8 @@ type configOptions struct {
 	EnableFavourites                bool
 	EnableStarRating                bool
 	EnableUserEditing               bool
+	AutoCreateUsers                 bool // Whether external logins (plugins, ExtAuth) create unknown users
+	EnableReportRealPaths           bool
 	EnableArtworkUpload             bool
 	MaxImageUploadSize              string
 	MaxImageSize                    string
@@ -102,6 +107,7 @@ type configOptions struct {
 	DefaultUIVolume                 int
 	UISearchDebounceMs              int
 	UICoverArtSize                  int
+	UIAppendRemixers                bool // Whether to show remixers after the track artists in the UI
 	EnableReplayGain                bool
 	EnableCoverAnimation            bool
 	EnableNowPlaying                bool
@@ -112,6 +118,7 @@ type configOptions struct {
 	AuthWindowLength                time.Duration
 	PasswordEncryptionKey           string
 	ExtAuth                         extAuthOptions
+	ClientIPHeader                  string
 	Plugins                         pluginsOptions
 	HTTPHeaders                     httpHeaderOptions   `json:",omitzero"`
 	Prometheus                      prometheusOptions   `json:",omitzero"`
@@ -124,6 +131,8 @@ type configOptions struct {
 	Transcoding                     transcodingOptions  `json:",omitzero"`
 	LastFM                          lastfmOptions       `json:",omitzero"`
 	Deezer                          deezerOptions       `json:",omitzero"`
+	MusicBrainz                     musicBrainzOptions  `json:",omitzero"`
+	ITunes                          itunesOptions       `json:",omitzero"`
 	LRCLib                          lrclibOptions       `json:",omitzero"`
 	RadioBrowser                    radioBrowserOptions `json:",omitzero"`
 	Waveform                        waveformOptions     `json:",omitzero"`
@@ -146,6 +155,7 @@ type configOptions struct {
 	DevUIShowConfig                   bool
 	DevNewEventStream                 bool
 	DevOffsetOptimize                 int
+	DevMaxPlaylistTracksPerRequest    int
 	DevArtworkMaxRequests             int
 	DevArtworkThrottleBacklogLimit    int
 	DevArtworkThrottleBacklogTimeout  time.Duration
@@ -164,6 +174,7 @@ type configOptions struct {
 	DevExternalArtistFetchMultiplier  float64
 	DevPreserveUnicodeInExternalCalls bool
 	DevEnableMediaFileProbe           bool
+	DevMatchEstimatedContentLength    bool
 	DevAPIv1                          bool
 }
 
@@ -179,6 +190,7 @@ type scannerOptions struct {
 	GroupAlbumReleases    bool     // Deprecated: Use PID.Album instead
 	FollowSymlinks        bool     // Whether to follow symlinks when scanning directories
 	IgnoreDotFolders      bool     // Whether to ignore folders whose name starts with a dot when scanning
+	RespectNoMedia        bool     // Whether to skip folders (and their subfolders) containing a .nomedia file
 	PurgeMissing          string   // Values: "never", "always", "full"
 }
 
@@ -205,14 +217,16 @@ type TagConf struct {
 	MaxLength int      `yaml:"maxLength" json:",omitempty"`
 	Split     []string `yaml:"split" json:",omitempty"`
 	Album     bool     `yaml:"album" json:",omitempty"`
+	Browsable *bool    `yaml:"browsable" json:",omitempty"`
 }
 
 type lastfmOptions struct {
 	Enabled                 bool
-	ApiKey                  string //nolint:gosec
-	Secret                  string //nolint:gosec
+	ApiKey                  string
+	Secret                  string
 	Language                string
 	ScrobbleFirstArtistOnly bool
+	MinScrobbleDuration     time.Duration
 
 	// Computed values
 	Languages []string `conf:"-"` // Computed from Language, split by comma
@@ -245,6 +259,22 @@ type deezerOptions struct {
 	Languages []string `conf:"-"` // Computed from Language, split by comma
 }
 
+// musicBrainzOptions configures the MusicBrainz agent: pictures, biographies and covers without account (Cisum).
+type musicBrainzOptions struct {
+	Enabled  bool
+	BaseURL  string
+	Language string // Wikipedia biographies, by order of preference (comma-separated)
+
+	// Computed values
+	Languages []string `conf:"-"` // Computed from Language, split by comma
+}
+
+// itunesOptions configures the iTunes album covers (Cisum).
+type itunesOptions struct {
+	Enabled bool
+	Country string // two letters: the store searched
+}
+
 type listenBrainzOptions struct {
 	Enabled         bool
 	BaseURL         string
@@ -273,7 +303,7 @@ type httpHeaderOptions struct {
 type prometheusOptions struct {
 	Enabled     bool
 	MetricsPath string
-	Password    string //nolint:gosec
+	Password    string
 }
 
 type AudioDeviceDefinition []string
@@ -304,11 +334,12 @@ type inspectOptions struct {
 }
 
 type pluginsOptions struct {
-	Enabled    bool
-	Folder     Dir
-	CacheSize  string
-	AutoReload bool
-	LogLevel   string
+	Enabled         bool
+	Folder          Dir
+	CacheSize       string
+	AutoReload      bool
+	LogLevel        string
+	MaxTaskDuration time.Duration
 }
 
 type extAuthOptions struct {
@@ -342,30 +373,11 @@ var currentGOOS = func() string {
 
 // TLSEnabled reports whether the server serves HTTPS. Both halves are required,
 // so callers cannot infer it from the certificate alone.
-func (c *configOptions) TLSEnabled() bool {
+func (c Options) TLSEnabled() bool {
 	return c.TLSCert != "" && c.TLSKey != ""
 }
 
-var (
-	Server = &configOptions{}
-	hooks  []func()
-)
-
-// SnapshotConfig returns a function that restores Server to its current state.
-// Uses JSON round-tripping so Dir fields get fresh sync.Once values.
-func SnapshotConfig() func() {
-	snapshot, err := json.Marshal(Server)
-	if err != nil {
-		panic(fmt.Sprintf("SnapshotConfig: marshal failed: %v", err))
-	}
-	return func() {
-		var restored configOptions
-		if err := json.Unmarshal(snapshot, &restored); err != nil {
-			panic(fmt.Sprintf("SnapshotConfig: unmarshal failed: %v", err))
-		}
-		Server = &restored
-	}
-}
+var hooks []func()
 
 func LoadFromFile(confFile string) {
 	viper.SetConfigFile(confFile)
@@ -386,15 +398,10 @@ func durationNonNegativeOrDefault(val *time.Duration, original time.Duration) {
 func Load(noConfigDump bool) {
 	parseIniFileConfiguration()
 	remapEnvVarKeysFromConfig()
+	mapDeprecatedOptions()
 
-	// Map deprecated options to their new names for backwards compatibility
-	for _, o := range deprecatedOptions {
-		if o.replacement != "" {
-			mapDeprecatedOption(o.name, o.replacement)
-		}
-	}
-
-	err := viper.Unmarshal(&Server, viper.DecodeHook(
+	s := clone(current.Load())
+	err := viper.Unmarshal(s, viper.DecodeHook(
 		mapstructure.ComposeDecodeHookFunc(
 			mapstructure.TextUnmarshallerHookFunc(),
 			mapstructure.StringToTimeDurationHookFunc(),
@@ -406,44 +413,124 @@ func Load(noConfigDump bool) {
 	}
 
 	// Validate non-root user early, before any filesystem operations
-	if err := validateEnforceNonRootUser(); err != nil {
+	if err := s.validateEnforceNonRootUser(); err != nil {
 		logFatal(err)
 	}
 
+	s.ConfigFile = viper.GetViper().ConfigFileUsed()
+	s.setDefaultPaths()
+	logOutput := s.setupLogging()
+
+	durationNonNegativeOrDefault(&s.SessionTimeout, consts.DefaultSessionTimeout)
+	durationNonNegativeOrDefault(&s.SmartPlaylistRefreshDelay, consts.DefaultSmartRefresh)
+	durationNonNegativeOrDefault(&s.DefaultShareExpiration, consts.DefaultShareExpiration)
+	durationNonNegativeOrDefault(&s.UIPlaybackReportInterval, consts.DefaultUIPlaybackReportInterval)
+	durationNonNegativeOrDefault(&s.AuthWindowLength, consts.DefaultAuthWindowLength)
+	durationNonNegativeOrDefault(&s.Scanner.WatcherWait, consts.DefaultWatcherWait)
+
+	durationNonNegativeOrDefault(&s.DevActivityPanelUpdateRate, consts.DefaultActivityPanelUpdateRate)
+	durationNonNegativeOrDefault(&s.DevArtworkThrottleBacklogTimeout, consts.RequestThrottleBacklogTimeout)
+	durationNonNegativeOrDefault(&s.DevArtistInfoTimeToLive, consts.ArtistInfoTimeToLive)
+	durationNonNegativeOrDefault(&s.DevAlbumInfoTimeToLive, consts.AlbumInfoTimeToLive)
+	durationNonNegativeOrDefault(&s.DevInsightsInitialDelay, consts.InsightsInitialDelay)
+	durationNonNegativeOrDefault(&s.DevPluginCompilationTimeout, consts.DefaultPluginCompilationTimeout)
+
+	durationNonNegativeOrDefault(&s.LastFM.MinScrobbleDuration, consts.DefaultMinScrobbleDuration)
+
+	// Log deprecated, removed and unknown options
+	for _, o := range deprecatedOptions {
+		logDeprecatedOptions(o.name, o.replacement)
+	}
+	logRemovedOptions(removedOptions...)
+	logUnknownOptions()
+
+	err = run.Sequentially(
+		s.validateScanSchedule,
+		s.validateBackupSchedule,
+		s.validatePlaylistsPath,
+		validateEnum("Scanner.PurgeMissing", &s.Scanner.PurgeMissing,
+			consts.PurgeMissingNever, consts.PurgeMissingAlways, consts.PurgeMissingFull),
+		validateEnum("RecentlyAddedBy", &s.RecentlyAddedBy,
+			consts.RecentlyAddedByScan, consts.RecentlyAddedByBirth, consts.RecentlyAddedByModTime),
+		validateByteSize("MaxImageUploadSize", s.MaxImageUploadSize),
+		validateByteSize("MaxImageSize", s.MaxImageSize),
+		validateURL("ExtAuth.LogoutURL", s.ExtAuth.LogoutURL),
+		s.validateClientIPHeader,
+	)
+	if err != nil {
+		logFatal(err)
+	}
+
+	s.Search.Backend = normalizeSearchBackend(s.Search.Backend)
+	s.splitBaseURL()
+
+	s.logConfigSource()
+	if log.IsGreaterOrEqualTo(log.LevelDebug) && !noConfigDump {
+		s.dump(logOutput)
+	}
+
+	if !s.EnableExternalServices {
+		s.disableExternalServices()
+	}
+
+	// Make sure we don't have empty PIDs
+	s.PID.Album = cmp.Or(s.PID.Album, consts.DefaultAlbumPID)
+	s.PID.Track = cmp.Or(s.PID.Track, consts.DefaultTrackPID)
+
+	// Parse LastFM.Language into Languages slice (comma-separated, with fallback to DefaultInfoLanguage)
+	s.LastFM.Languages = parseLanguages(s.LastFM.Language)
+
+	// Parse Deezer.Language into Languages slice (comma-separated, with fallback to DefaultInfoLanguage)
+	s.Deezer.Languages = parseLanguages(s.Deezer.Language)
+	s.MusicBrainz.Languages = parseLanguages(s.MusicBrainz.Language)
+
+	s.fixInvalidValues()
+
+	current.Store(s)
+
+	// Call init hooks
+	for _, hook := range hooks {
+		hook()
+	}
+}
+
+func (s *Options) setDefaultPaths() {
 	// Cisum: backups go to <data>/backup unless configured, so "Backup now" works out of the box
-	if Server.Backup.Path.String() == "" {
-		Server.Backup.Path = NewDir(filepath.Join(Server.DataFolder.String(), "backup"))
+	if s.Backup.Path.String() == "" {
+		s.Backup.Path = NewDir(filepath.Join(s.DataFolder.String(), "backup"))
+	}
+	if s.CacheFolder.String() == "" {
+		s.CacheFolder = NewDir(filepath.Join(s.DataFolder.String(), "cache"))
 	}
 
-	if Server.CacheFolder.String() == "" {
-		Server.CacheFolder = NewDir(filepath.Join(Server.DataFolder.String(), "cache"))
-	}
-
-	if Server.Plugins.Enabled {
-		if Server.Plugins.Folder.String() == "" {
-			Server.Plugins.Folder = NewDirWithPerm(filepath.Join(Server.DataFolder.String(), "plugins"), 0700)
+	if s.Plugins.Enabled {
+		if s.Plugins.Folder.String() == "" {
+			s.Plugins.Folder = NewDirWithPerm(filepath.Join(s.DataFolder.String(), "plugins"), 0700)
 		} else {
-			Server.Plugins.Folder = NewDirWithPerm(Server.Plugins.Folder.String(), 0700)
+			s.Plugins.Folder = NewDirWithPerm(s.Plugins.Folder.String(), 0700)
 		}
 	}
 
-	Server.ConfigFile = viper.GetViper().ConfigFileUsed()
-	if Server.DbPath == "" {
+	if s.DbPath == "" {
 		// Cisum: fail early with an actionable message instead of SQLite's "unable to open database file"
-		if err := checkDataFolderWritable(Server.DataFolder.String()); err != nil {
+		if err := checkDataFolderWritable(s.DataFolder.String()); err != nil {
 			logFatal(err)
 		}
-		Server.DbPath = filepath.Join(Server.DataFolder.String(), consts.DefaultDbPath)
+		s.DbPath = filepath.Join(s.DataFolder.String(), consts.DefaultDbPath)
 	}
+}
 
+// setupLogging applies the logging options and returns where the log is written.
+func (s *Options) setupLogging() io.Writer {
 	out := os.Stderr
-	if Server.LogFile != "" {
-		if mkErr := os.MkdirAll(filepath.Dir(Server.LogFile), os.ModePerm); mkErr != nil {
-			logFatal(fmt.Sprintf("Error creating log file directory: %s", mkErr.Error()))
+	if s.LogFile != "" {
+		if mkErr := os.MkdirAll(filepath.Dir(s.LogFile), os.ModePerm); mkErr != nil {
+			logFatal("Error creating log file directory: " + mkErr.Error())
 		}
-		out, err = os.OpenFile(Server.LogFile, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
+		var err error
+		out, err = os.OpenFile(s.LogFile, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
 		if err != nil {
-			logFatal(fmt.Sprintf("Error opening log file %s: %s", Server.LogFile, err.Error()))
+			logFatal(fmt.Sprintf("Error opening log file %s: %s", s.LogFile, err.Error()))
 		}
 		log.SetOutput(out)
 	} else if os.Getenv("CISUM_SYSTEMD_PRIORITY_LOGGING") != "" && os.Getenv("JOURNAL_STREAM") != "" {
@@ -454,119 +541,68 @@ func Load(noConfigDump bool) {
 		log.EnableJournalFormat()
 	}
 
-	log.SetLevelString(Server.LogLevel)
-	log.SetLogLevels(Server.DevLogLevels)
-	log.SetLogSourceLine(Server.DevLogSourceLine)
-	log.SetRedacting(Server.EnableLogRedacting)
+	log.SetLevelString(s.LogLevel)
+	log.SetLogLevels(s.DevLogLevels)
+	log.SetLogSourceLine(s.DevLogSourceLine)
+	log.SetRedacting(s.EnableLogRedacting)
+	return out
+}
 
-	durationNonNegativeOrDefault(&Server.SessionTimeout, consts.DefaultSessionTimeout)
-	durationNonNegativeOrDefault(&Server.SmartPlaylistRefreshDelay, consts.DefaultSmartRefresh)
-	durationNonNegativeOrDefault(&Server.DefaultShareExpiration, consts.DefaultShareExpiration)
-	durationNonNegativeOrDefault(&Server.UIPlaybackReportInterval, consts.DefaultUIPlaybackReportInterval)
-	durationNonNegativeOrDefault(&Server.AuthWindowLength, consts.DefaultAuthWindowLength)
-	durationNonNegativeOrDefault(&Server.Scanner.WatcherWait, consts.DefaultWatcherWait)
-
-	durationNonNegativeOrDefault(&Server.DevActivityPanelUpdateRate, consts.DefaultActivityPanelUpdateRate)
-	durationNonNegativeOrDefault(&Server.DevArtworkThrottleBacklogTimeout, consts.RequestThrottleBacklogTimeout)
-	durationNonNegativeOrDefault(&Server.DevArtistInfoTimeToLive, consts.ArtistInfoTimeToLive)
-	durationNonNegativeOrDefault(&Server.DevAlbumInfoTimeToLive, consts.AlbumInfoTimeToLive)
-	durationNonNegativeOrDefault(&Server.DevInsightsInitialDelay, consts.InsightsInitialDelay)
-	durationNonNegativeOrDefault(&Server.DevPluginCompilationTimeout, consts.DefaultPluginCompilationTimeout)
-
-	// Log deprecated, removed and unknown options
-	for _, o := range deprecatedOptions {
-		logDeprecatedOptions(o.name, o.replacement)
+func (s *Options) splitBaseURL() {
+	if s.BaseURL == "" {
+		return
 	}
-	logRemovedOptions(removedOptions...)
-	logUnknownOptions()
-
-	err = run.Sequentially(
-		validateScanSchedule,
-		validateBackupSchedule,
-		validatePlaylistsPath,
-		validatePurgeMissingOption,
-		validateByteSize("MaxImageUploadSize", Server.MaxImageUploadSize),
-		validateByteSize("MaxImageSize", Server.MaxImageSize),
-		validateURL("ExtAuth.LogoutURL", Server.ExtAuth.LogoutURL),
-	)
+	u, err := url.Parse(s.BaseURL)
 	if err != nil {
-		logFatal(err)
+		logFatal("Invalid BaseURL:", err)
 	}
+	s.BasePath = u.Path
+	s.BaseHost = u.Host
+	s.BaseScheme = u.Scheme
+}
 
-	Server.Search.Backend = normalizeSearchBackend(Server.Search.Backend)
-
-	if Server.BaseURL != "" {
-		u, err := url.Parse(Server.BaseURL)
-		if err != nil {
-			logFatal("Invalid BaseURL:", err)
-		}
-		Server.BasePath = u.Path
-		u.Path = ""
-		u.RawQuery = ""
-		Server.BaseHost = u.Host
-		Server.BaseScheme = u.Scheme
-	}
-
-	// Log configuration source
-	if Server.ConfigFile != "" {
-		log.Info("Loaded configuration", "file", Server.ConfigFile)
+func (s *Options) logConfigSource() {
+	if s.ConfigFile != "" {
+		log.Info("Loaded configuration", "file", s.ConfigFile)
 	} else if hasEnvVars() {
 		log.Info("No configuration file found. Loaded configuration only from environment variables")
 	} else {
 		log.Warn("No configuration file found. Using default values. To specify a config file, use the --configfile flag or set the CISUM_CONFIGFILE environment variable.")
 	}
+}
 
-	// Print current configuration if log level is Debug
-	if log.IsGreaterOrEqualTo(log.LevelDebug) && !noConfigDump {
-		prettyConf := pretty.Sprintf("Configuration: %# v", Server)
-		if Server.EnableLogRedacting {
-			prettyConf = log.Redact(prettyConf)
-		}
-		_, _ = fmt.Fprintln(out, prettyConf)
+func (s *Options) dump(w io.Writer) {
+	prettyConf := pretty.Sprintf("Configuration: %# v", s)
+	if s.EnableLogRedacting {
+		prettyConf = log.Redact(prettyConf)
+	}
+	_, _ = fmt.Fprintln(w, prettyConf)
+}
+
+// fixInvalidValues replaces invalid values that should not stop the startup.
+func (s *Options) fixInvalidValues() {
+	if s.UICoverArtSize < 200 || s.UICoverArtSize > 1200 {
+		newValue := max(200, min(1200, s.UICoverArtSize))
+		log.Warn("UICoverArtSize must be between 200 and 1200, clamping", "value", s.UICoverArtSize, "newValue", newValue)
+		s.UICoverArtSize = newValue
 	}
 
-	if !Server.EnableExternalServices {
-		disableExternalServices()
-	}
-
-	// Make sure we don't have empty PIDs
-	Server.PID.Album = cmp.Or(Server.PID.Album, consts.DefaultAlbumPID)
-	Server.PID.Track = cmp.Or(Server.PID.Track, consts.DefaultTrackPID)
-
-	// Parse LastFM.Language into Languages slice (comma-separated, with fallback to DefaultInfoLanguage)
-	Server.LastFM.Languages = parseLanguages(Server.LastFM.Language)
-
-	// Parse Deezer.Language into Languages slice (comma-separated, with fallback to DefaultInfoLanguage)
-	Server.Deezer.Languages = parseLanguages(Server.Deezer.Language)
-
-	// Validate other options
-	if Server.UICoverArtSize < 200 || Server.UICoverArtSize > 1200 {
-		newValue := max(200, min(1200, Server.UICoverArtSize))
-		log.Warn("UICoverArtSize must be between 200 and 1200, clamping", "value", Server.UICoverArtSize, "newValue", newValue)
-		Server.UICoverArtSize = newValue
-	}
-
-	if Server.Scanner.Extractor != consts.DefaultScannerExtractor {
-		log.Warn("Invalid Scanner.Extractor, using default", "value", Server.Scanner.Extractor, "default", consts.DefaultScannerExtractor)
-		Server.Scanner.Extractor = consts.DefaultScannerExtractor
+	if s.Scanner.Extractor != consts.DefaultScannerExtractor {
+		log.Warn("Invalid Scanner.Extractor, using default", "value", s.Scanner.Extractor, "default", consts.DefaultScannerExtractor)
+		s.Scanner.Extractor = consts.DefaultScannerExtractor
 	}
 
 	// Floor MaxImageSize at MaxImageUploadSize so accepted uploads can always be read back.
-	imgSize, _ := humanize.ParseBytes(Server.MaxImageSize)
-	uploadSize, _ := humanize.ParseBytes(Server.MaxImageUploadSize)
+	imgSize, _ := humanize.ParseBytes(s.MaxImageSize)
+	uploadSize, _ := humanize.ParseBytes(s.MaxImageUploadSize)
 	if imgSize < uploadSize {
-		log.Warn("MaxImageSize must be at least MaxImageUploadSize, raising", "value", Server.MaxImageSize, "newValue", Server.MaxImageUploadSize)
-		Server.MaxImageSize = Server.MaxImageUploadSize
-	}
-
-	// Call init hooks
-	for _, hook := range hooks {
-		hook()
+		log.Warn("MaxImageSize must be at least MaxImageUploadSize, raising", "value", s.MaxImageSize, "newValue", s.MaxImageUploadSize)
+		s.MaxImageSize = s.MaxImageUploadSize
 	}
 }
 
 // deprecatedOptions still work, but will be removed in a future release. An empty
-// replacement means the option is now ignored.
+// replacement means that no other option takes its value.
 var deprecatedOptions = []struct{ name, replacement string }{
 	{"Scanner.GenreSeparators", ""},
 	{"Scanner.GroupAlbumReleases", ""},
@@ -578,6 +614,7 @@ var deprecatedOptions = []struct{ name, replacement string }{
 	{"CoverJpegQuality", "CoverArtQuality"},
 	{"SimilarSongsMatchThreshold", "Matcher.FuzzyThreshold"},
 	{"EnableTranscodingCancellation", "Transcoding.EnableCancellation"},
+	{"RecentlyAddedByModTime", "RecentlyAddedBy"},
 }
 
 var removedOptions = []string{"Spotify.ID", "Spotify.Secret"}
@@ -649,12 +686,33 @@ func remapEnvVarKeysFromConfig() {
 	}
 }
 
+func mapDeprecatedOptions() {
+	for _, o := range deprecatedOptions {
+		if o.replacement != "" {
+			mapDeprecatedOption(o.name, o.replacement)
+		}
+	}
+	mapRecentlyAddedByModTime()
+}
+
 // mapDeprecatedOption is used to provide backwards compatibility for deprecated options. It should be called after
 // the config has been read by viper, but before unmarshalling it into the Config struct.
 func mapDeprecatedOption(legacyName, newName string) {
 	// viper.Set outranks the config file, so an explicit replacement must win over the legacy value
 	if viper.IsSet(legacyName) && !explicitlySet(newName) {
 		viper.Set(newName, viper.Get(legacyName))
+	}
+}
+
+// mapRecentlyAddedByModTime overrides the generic mapping, which would copy the legacy boolean as-is.
+func mapRecentlyAddedByModTime() {
+	if !viper.IsSet("RecentlyAddedByModTime") || explicitlySet("RecentlyAddedBy") {
+		return
+	}
+	if viper.GetBool("RecentlyAddedByModTime") {
+		viper.Set("RecentlyAddedBy", consts.RecentlyAddedByModTime)
+	} else {
+		viper.Set("RecentlyAddedBy", consts.RecentlyAddedByScan)
 	}
 }
 
@@ -771,7 +829,7 @@ func asWrittenInConfigFile(keys []string) []string {
 	})
 }
 
-// Matches keys and section headers in all supported config formats.
+// configFileKeyRx matches keys and section headers in all supported config formats.
 var configFileKeyRx = regexp.MustCompile(`(?m)^\s*\[?\s*"?([\w.]+)"?\s*[]=:]`)
 
 // configKeys maps every accepted option name, lowercased, to its canonical spelling,
@@ -799,7 +857,7 @@ var configKeys = sync.OnceValues(func() (map[string]string, []string) {
 			}
 		}
 	}
-	collect(reflect.TypeFor[configOptions](), "")
+	collect(reflect.TypeFor[Options](), "")
 
 	for _, o := range deprecatedOptions {
 		keys[strings.ToLower(o.name)] = o.name
@@ -834,29 +892,116 @@ func parseIniFileConfiguration() {
 	}
 }
 
-func disableExternalServices() {
+func (s *Options) disableExternalServices() {
 	log.Info("All external integrations are DISABLED!")
-	Server.EnableInsightsCollector = false
-	Server.EnableM3UExternalAlbumArt = false
-	Server.LastFM.Enabled = false
-	Server.Deezer.Enabled = false
-	Server.LRCLib.Enabled = false
-	Server.RadioBrowser.Enabled = false
-	Server.ListenBrainz.Enabled = false
-	Server.Agents = ""
-	if Server.UILoginBackgroundURL == consts.DefaultUILoginBackgroundURL {
-		Server.UILoginBackgroundURL = consts.DefaultUILoginBackgroundURLOffline
+	s.EnableInsightsCollector = false
+	s.EnableM3UExternalAlbumArt = false
+	s.LastFM.Enabled = false
+	s.Deezer.Enabled = false
+	s.MusicBrainz.Enabled = false
+	s.ITunes.Enabled = false
+	s.LRCLib.Enabled = false
+	s.RadioBrowser.Enabled = false
+	s.ListenBrainz.Enabled = false
+	s.Agents = ""
+	if s.UILoginBackgroundURL == consts.DefaultUILoginBackgroundURL {
+		s.UILoginBackgroundURL = consts.DefaultUILoginBackgroundURLOffline
 	}
 }
 
-func validatePlaylistsPath() error {
-	for path := range strings.SplitSeq(Server.PlaylistsPath, string(filepath.ListSeparator)) {
-		_, err := doublestar.Match(path, "")
+func (s *Options) validatePlaylistsPath() error {
+	for path := range strings.SplitSeq(s.PlaylistsPath, string(filepath.ListSeparator)) {
+		_, err := doublestar.Match(NormalizePlaylistsPattern(path), "")
 		if err != nil {
 			return fmt.Errorf("invalid PlaylistsPath %q: %w", path, err)
 		}
 	}
 	return nil
+}
+
+// NormalizePlaylistsPattern converts one PlaylistsPath pattern to the form doublestar expects:
+// '/' as the only separator, '\' only as an escape, and no trailing separator.
+func NormalizePlaylistsPattern(pattern string) string {
+	if currentGOOS() == "windows" {
+		pattern = windowsSeparatorsToSlash(pattern)
+	}
+	if trimmed := strings.TrimRight(pattern, "/"); trimmed != "" {
+		return trimmed
+	}
+	return pattern
+}
+
+// windowsSeparatorsToSlash replaces each run of '\' separators with one '/'. Escapes stay, because
+// Windows names can contain brackets and braces.
+func windowsSeparatorsToSlash(pattern string) string {
+	var b strings.Builder
+	b.Grow(len(pattern))
+	inClass := false
+	for i := 0; i < len(pattern); i++ {
+		c := pattern[i]
+		if inClass {
+			b.WriteByte(c)
+			switch c {
+			case '\\':
+				if i+1 < len(pattern) {
+					b.WriteByte(pattern[i+1])
+					i++
+				}
+			case ']':
+				inClass = false
+			}
+			continue
+		}
+		if c != '\\' {
+			if c == '[' {
+				inClass = true
+			}
+			b.WriteByte(c)
+			continue
+		}
+		if i+1 < len(pattern) && isPlaylistsPatternEscape(pattern, i+1) {
+			b.WriteByte(c)
+			b.WriteByte(pattern[i+1])
+			i++
+			continue
+		}
+		if !strings.HasSuffix(b.String(), "/") {
+			b.WriteByte('/')
+		}
+	}
+	return b.String()
+}
+
+// isPlaylistsPatternEscape reports whether the backslash before pattern[next] is an escape. Before
+// '[' or '{' it is a separator if the closing one is not escaped, as in `Playlists\[0-9]*`.
+func isPlaylistsPatternEscape(pattern string, next int) bool {
+	var closer byte
+	switch pattern[next] {
+	case ']', '}':
+		return true
+	case '[':
+		// A separator is useless at the start or right after '/', so there it can only be an escape.
+		if next == 1 || pattern[next-2] == '/' {
+			return true
+		}
+		closer = ']'
+	case '{':
+		closer = '}'
+	default:
+		return false
+	}
+	for j := next + 1; j < len(pattern); j++ {
+		switch pattern[j] {
+		case '\\':
+			if j+1 < len(pattern) && pattern[j+1] == closer {
+				return true
+			}
+			j++
+		case closer:
+			return false
+		}
+	}
+	return true
 }
 
 // parseLanguages parses a comma-separated language string into a slice.
@@ -875,15 +1020,16 @@ func parseLanguages(lang string) []string {
 	return languages
 }
 
-func validatePurgeMissingOption() error {
-	allowedValues := []string{consts.PurgeMissingNever, consts.PurgeMissingAlways, consts.PurgeMissingFull}
-	valid := slices.Contains(allowedValues, Server.Scanner.PurgeMissing)
-	if !valid {
-		err := fmt.Errorf("invalid Scanner.PurgeMissing value: '%s'. Must be one of: %v", Server.Scanner.PurgeMissing, allowedValues)
-		Server.Scanner.PurgeMissing = consts.PurgeMissingNever
+// validateEnum resets value to its first allowed entry when it is not one of them.
+func validateEnum(name string, value *string, allowed ...string) func() error {
+	return func() error {
+		if slices.Contains(allowed, *value) {
+			return nil
+		}
+		err := fmt.Errorf("invalid %s value: '%s'. Must be one of: %v", name, *value, allowed)
+		*value = allowed[0]
 		return err
 	}
-	return nil
 }
 
 func validateByteSize(name, value string) func() error {
@@ -902,35 +1048,35 @@ func validateByteSize(name, value string) func() error {
 	}
 }
 
-func validateEnforceNonRootUser() error {
-	if !Server.EnforceNonRootUser || currentGOOS() == "windows" {
+func (s *Options) validateEnforceNonRootUser() error {
+	if !s.EnforceNonRootUser || currentGOOS() == "windows" {
 		return nil
 	}
 
 	if getEUID() == 0 {
-		return fmt.Errorf("EnforceNonRootUser is enabled but Cisum is running as root")
+		return errors.New("EnforceNonRootUser is enabled but Cisum is running as root")
 	}
 
 	return nil
 }
 
-func validateScanSchedule() error {
-	if Server.Scanner.Schedule == "0" || Server.Scanner.Schedule == "" {
-		Server.Scanner.Schedule = ""
+func (s *Options) validateScanSchedule() error {
+	if s.Scanner.Schedule == "0" || s.Scanner.Schedule == "" {
+		s.Scanner.Schedule = ""
 		return nil
 	}
 	var err error
-	Server.Scanner.Schedule, err = validateSchedule(Server.Scanner.Schedule, "Scanner.Schedule")
+	s.Scanner.Schedule, err = validateSchedule(s.Scanner.Schedule, "Scanner.Schedule")
 	return err
 }
 
-func validateBackupSchedule() error {
-	if Server.Backup.Path.String() == "" || Server.Backup.Schedule == "" || Server.Backup.Count == 0 {
-		Server.Backup.Schedule = ""
+func (s *Options) validateBackupSchedule() error {
+	if s.Backup.Path.String() == "" || s.Backup.Schedule == "" || s.Backup.Count == 0 {
+		s.Backup.Schedule = ""
 		return nil
 	}
 	var err error
-	Server.Backup.Schedule, err = validateSchedule(Server.Backup.Schedule, "Backup.Schedule")
+	s.Backup.Schedule, err = validateSchedule(s.Backup.Schedule, "Backup.Schedule")
 	return err
 }
 
@@ -940,6 +1086,19 @@ func validateSchedule(schedule, field string) (string, error) {
 		return schedule, fmt.Errorf("invalid %s %q (see https://pkg.go.dev/github.com/robfig/cron#hdr-CRON_Expression_Format): %w", field, schedule, err)
 	}
 	return schedule, nil
+}
+
+func (s *Options) validateClientIPHeader() error {
+	if s.ClientIPHeader == "" {
+		return nil
+	}
+	if !httpguts.ValidHeaderFieldName(s.ClientIPHeader) {
+		return fmt.Errorf("invalid ClientIPHeader %q: not a valid HTTP header name", s.ClientIPHeader)
+	}
+	if s.ExtAuth.TrustedSources == "" {
+		log.Warn("ClientIPHeader has no effect without ExtAuth.TrustedSources", "header", s.ClientIPHeader)
+	}
+	return nil
 }
 
 // validateURL checks if the provided URL is valid and has either http or https scheme.
@@ -1021,6 +1180,7 @@ func setViperDefaults() {
 	// Cisum: built-in background, no request to navidrome.org (set CISUM_UILOGINBACKGROUNDURL=/backgrounds to restore)
 	viper.SetDefault("uiloginbackgroundurl", consts.DefaultUILoginBackgroundURLOffline)
 	viper.SetDefault("uiwelcomemessage", "")
+	viper.SetDefault("hidepasswordlogin", false)
 	viper.SetDefault("maxsidebarplaylists", consts.DefaultMaxSidebarPlaylists)
 	viper.SetDefault("enabletranscodingconfig", false)
 	viper.SetDefault("transcodingcachesize", "100MB")
@@ -1041,7 +1201,7 @@ func setViperDefaults() {
 	viper.SetDefault("search.backend", "fts")
 	viper.SetDefault("matcher.preferstarred", true)
 	viper.SetDefault("matcher.fuzzythreshold", 85)
-	viper.SetDefault("recentlyaddedbymodtime", false)
+	viper.SetDefault("recentlyaddedby", consts.RecentlyAddedByScan)
 	viper.SetDefault("prefersorttags", false)
 	viper.SetDefault("enablenaturalsorting", false)
 	viper.SetDefault("ignoredarticles", "The El La Los Las Le Les Os As O A")
@@ -1060,11 +1220,14 @@ func setViperDefaults() {
 	viper.SetDefault("enablefavourites", true)
 	viper.SetDefault("enablestarrating", true)
 	viper.SetDefault("enableuserediting", true)
+	viper.SetDefault("autocreateusers", true)
+	viper.SetDefault("enablereportrealpaths", true)
 	viper.SetDefault("defaulttheme", "Dark")
 	viper.SetDefault("defaultlanguage", "")
 	viper.SetDefault("defaultuivolume", consts.DefaultUIVolume)
 	viper.SetDefault("uisearchdebouncems", consts.DefaultUISearchDebounceMs)
 	viper.SetDefault("uicoverartsize", consts.DefaultUICoverArtSize)
+	viper.SetDefault("uiappendremixers", true)
 	viper.SetDefault("enablereplaygain", true)
 	viper.SetDefault("enablecoveranimation", true)
 	viper.SetDefault("enablenowplaying", true)
@@ -1087,6 +1250,7 @@ func setViperDefaults() {
 	viper.SetDefault("extauth.userheader", "Remote-User")
 	viper.SetDefault("extauth.trustedsources", "")
 	viper.SetDefault("extauth.logouturl", "")
+	viper.SetDefault("clientipheader", "")
 	viper.SetDefault("prometheus.enabled", false)
 	viper.SetDefault("prometheus.metricspath", consts.PrometheusDefaultPath)
 	viper.SetDefault("prometheus.password", "")
@@ -1105,6 +1269,7 @@ func setViperDefaults() {
 	viper.SetDefault("scanner.groupalbumreleases", false)
 	viper.SetDefault("scanner.followsymlinks", true)
 	viper.SetDefault("scanner.ignoredotfolders", true)
+	viper.SetDefault("scanner.respectnomedia", false)
 	viper.SetDefault("scanner.purgemissing", consts.PurgeMissingNever)
 	viper.SetDefault("subsonic.appendsubtitle", true)
 	viper.SetDefault("subsonic.appendalbumversion", true)
@@ -1116,12 +1281,19 @@ func setViperDefaults() {
 	viper.SetDefault("transcoding.maxconcurrent", 0)
 	viper.SetDefault("transcoding.maxconcurrentperuser", 0)
 	viper.SetDefault("transcoding.enablecancellation", false)
-	viper.SetDefault("agents", "deezer,lastfm,listenbrainz")
+	// Cisum: itunes and musicbrainz take over what Deezer does not have, and Deezer itself if its API closes
+	viper.SetDefault("agents", "deezer,itunes,musicbrainz,listenbrainz")
+	viper.SetDefault("musicbrainz.enabled", true)
+	viper.SetDefault("musicbrainz.baseurl", "https://musicbrainz.org/ws/2")
+	viper.SetDefault("musicbrainz.language", consts.DefaultInfoLanguage)
+	viper.SetDefault("itunes.enabled", true)
+	viper.SetDefault("itunes.country", "US")
 	viper.SetDefault("lastfm.enabled", true)
 	viper.SetDefault("lastfm.language", consts.DefaultInfoLanguage)
 	viper.SetDefault("lastfm.apikey", "")
 	viper.SetDefault("lastfm.secret", "")
 	viper.SetDefault("lastfm.scrobblefirstartistonly", false)
+	viper.SetDefault("lastfm.minscrobbleduration", consts.DefaultMinScrobbleDuration)
 	viper.SetDefault("deezer.enabled", true)
 	viper.SetDefault("lrclib.enabled", true)
 	viper.SetDefault("lrclib.baseurl", "https://lrclib.net")
@@ -1155,6 +1327,7 @@ func setViperDefaults() {
 	viper.SetDefault("plugins.cachesize", "200MB")
 	viper.SetDefault("plugins.autoreload", false)
 	viper.SetDefault("plugins.loglevel", "")
+	viper.SetDefault("plugins.maxtaskduration", time.Hour)
 
 	// DevFlags. These are used to enable/disable debugging and incomplete features
 	viper.SetDefault("devlogsourceline", false)
@@ -1169,6 +1342,7 @@ func setViperDefaults() {
 	viper.SetDefault("devneweventstream", true)
 	viper.SetDefault("devapiv1", false)
 	viper.SetDefault("devoffsetoptimize", 50000)
+	viper.SetDefault("devmaxplaylisttracksperrequest", 50000)
 	// Half the pool: streams may take up to this many connections, leaving the rest for the scanner,
 	// scrobbles and the UI. See MaxOpenConns.
 	viper.SetDefault("jellyfin.maxconcurrentstreams", max(2, MaxOpenConns()/2))
@@ -1194,6 +1368,7 @@ func setViperDefaults() {
 	viper.SetDefault("devexternalartistfetchmultiplier", 1.5)
 	viper.SetDefault("devpreserveunicodeinexternalcalls", false)
 	viper.SetDefault("devenablemediafileprobe", true)
+	viper.SetDefault("devmatchestimatedcontentlength", true)
 }
 
 func init() {

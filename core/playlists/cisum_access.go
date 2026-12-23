@@ -121,7 +121,7 @@ func SetAccess(ctx context.Context, ds model.DataStore, id string, upd AccessUpd
 	}
 	defer func() { _ = tx.Rollback() }()
 	if _, err := tx.ExecContext(ctx, `update playlist set public = ?, owner_id = ?, updated_at = ? where id = ?`,
-		upd.Visibility == VisibilityAll, owner, time.Now(), id); err != nil {
+		upd.Visibility == VisibilityAll, owner, time.Now().UnixMilli(), id); err != nil {
 		return nil, err
 	}
 	if _, err := tx.ExecContext(ctx, `delete from playlist_access where playlist_id = ?`, id); err != nil {

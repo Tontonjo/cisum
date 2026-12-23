@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 
 	"github.com/navidrome/navidrome/conf"
-	"github.com/navidrome/navidrome/conf/configtest"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
@@ -70,13 +69,14 @@ var _ = Describe("Cisum tags", func() {
 
 	Describe("addCisumTagMappings", func() {
 		BeforeEach(func() {
-			DeferCleanup(configtest.SetupConfig())
-			conf.Server.DataFolder = conf.NewDir(GinkgoT().TempDir())
+			DeferCleanup(conf.SnapshotConfig())
+			dir := GinkgoT().TempDir()
+			conf.Update(func(o *conf.Options) { o.DataFolder = conf.NewDir(dir) })
 		})
 
 		It("adds the built-in and the saved free tags", func() {
 			data := `{"tags":[{"name":"energy","aliases":["energy","comment:songs-db_energy"]},{"name":"mood2","aliases":["tmoo"]}]}`
-			Expect(os.WriteFile(filepath.Join(conf.Server.DataFolder.String(), CisumTagsFileName), []byte(data), 0600)).To(Succeed())
+			Expect(os.WriteFile(filepath.Join(conf.Server().DataFolder.String(), CisumTagsFileName), []byte(data), 0600)).To(Succeed())
 			m := mappingsConf{Main: tagMappings{"mood": {Aliases: []string{"tmoo", "mood"}}}}
 			addCisumTagMappings(&m)
 			// mood2 reuses a file tag name of mood: the file is invalid and the free tags are ignored
@@ -85,7 +85,7 @@ var _ = Describe("Cisum tags", func() {
 			Expect(ActiveCustomTags()).To(BeEmpty())
 
 			data = `{"tags":[{"name":"energy","aliases":["energy","comment:songs-db_energy"],"type":"float"}]}`
-			Expect(os.WriteFile(filepath.Join(conf.Server.DataFolder.String(), CisumTagsFileName), []byte(data), 0600)).To(Succeed())
+			Expect(os.WriteFile(filepath.Join(conf.Server().DataFolder.String(), CisumTagsFileName), []byte(data), 0600)).To(Succeed())
 			m = mappingsConf{Main: tagMappings{"mood": {Aliases: []string{"tmoo", "mood"}}}}
 			addCisumTagMappings(&m)
 			Expect(m.Additional).To(HaveKey(TagName("energy")))

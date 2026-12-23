@@ -12,7 +12,7 @@ import (
 // Cisum: administrators only see in lists the playlists visible to them as a regular user.
 var _ = Describe("Cisum playlist lists for administrators", func() {
 	It("hides other people's private playlists from admin lists, except with admin_all", func() {
-		repo := NewPlaylistRepository(GetDBXBuilder())
+		repo := newSQLStore(testDB()).Playlist()
 		ownerCtx := request.WithUser(log.NewContext(GinkgoT().Context()), regularUser)
 		adminCtx := request.WithUser(log.NewContext(GinkgoT().Context()), adminUser)
 

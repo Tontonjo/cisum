@@ -113,6 +113,11 @@ type ArtistMBIDRetriever interface {
 	GetArtistMBID(ctx context.Context, id string, name string) (string, error)
 }
 
+// ArtistMBIDDependent marks the agents that only know artists by MusicBrainz id (Cisum).
+type ArtistMBIDDependent interface {
+	NeedsArtistMBID()
+}
+
 type ArtistURLRetriever interface {
 	GetArtistURL(ctx context.Context, id, name, mbid string) (string, error)
 }

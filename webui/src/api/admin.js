@@ -9,7 +9,7 @@ export const runMaintenance = async (action) =>
 
 export const getMaintenanceStatus = async () => (await nativeApi('/cisum/admin/maintenance')).data
 
-/** Artist matching: candidates of every enabled service (Deezer, Last.fm) for a search, and the saved choice. */
+/** Artist matching: candidates of every enabled service (Deezer, MusicBrainz, Last.fm) for a search, and the saved choice. */
 export const getArtistMatch = async (id, q) =>
   (await nativeApi(`/cisum/admin/artists/${id}/match`, { query: { q } })).data
 

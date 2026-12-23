@@ -43,11 +43,11 @@ var (
 
 // Get returns `bins` peaks (0-255) for the media file, from cache when available.
 func Get(ctx context.Context, mf *model.MediaFile, bins int) ([]byte, error) {
-	if !conf.Server.Waveform.Enabled {
+	if !conf.Server().Waveform.Enabled {
 		return nil, ErrDisabled
 	}
 	if bins <= 0 {
-		bins = conf.Server.Waveform.Bins
+		bins = conf.Server().Waveform.Bins
 	}
 	bins = min(max(bins, minBins), maxBins)
 	path := cachePath(mf, bins)
@@ -72,7 +72,7 @@ func Get(ctx context.Context, mf *model.MediaFile, bins int) ([]byte, error) {
 }
 
 func acquire() {
-	once.Do(func() { sem = make(chan struct{}, max(conf.Server.Waveform.Concurrency, 1)) })
+	once.Do(func() { sem = make(chan struct{}, max(conf.Server().Waveform.Concurrency, 1)) })
 	sem <- struct{}{}
 }
 
@@ -85,7 +85,7 @@ func cachePath(mf *model.MediaFile, bins int) string {
 	if len(mf.ID) >= 2 {
 		prefix = mf.ID[:2]
 	}
-	return filepath.Join(conf.Server.CacheFolder.String(), "waveforms", prefix, name)
+	return filepath.Join(conf.Server().CacheFolder.String(), "waveforms", prefix, name)
 }
 
 func store(path string, peaks []byte) {

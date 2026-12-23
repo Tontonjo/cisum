@@ -1,4 +1,4 @@
-// Cisum web player v0.1.0 - Artist information for the playing track: picture, biography, similar artists.
+// Cisum web player v0.12.0 - Artist information for the playing track: picture, biography, similar artists.
 import { useState } from 'react'
 import { Box, Typography, Button, Chip, CircularProgress, useTheme } from '@mui/material'
 import { useQuery } from '@tanstack/react-query'
@@ -47,7 +47,7 @@ export default function ArtistPanel({ track }) {
         </>
       ) : (
         <Typography color="text.secondary" variant="body2">
-          No biography available. Artist details come from the info sources enabled on the server (Last.fm, Deezer).
+          No biography available. Artist details come from the info sources enabled on the server (Deezer, MusicBrainz / Wikipedia, Last.fm).
         </Typography>
       )}
       {!!data?.similar?.length && (

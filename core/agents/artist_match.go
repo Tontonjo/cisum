@@ -19,7 +19,8 @@ type ArtistCandidate struct {
 	ImageURL string `json:"imageUrl,omitempty"`
 	URL      string `json:"url,omitempty"`
 	Albums   int    `json:"albums,omitempty"`
-	Fans     int    `json:"fans,omitempty"` // Deezer fans, Last.fm listeners
+	Fans     int    `json:"fans,omitempty"`    // Deezer fans, Last.fm listeners
+	Details  string `json:"details,omitempty"` // tells namesakes apart (MusicBrainz: type, country, start, comment)
 }
 
 // ArtistCandidatesRetriever lists the provider artists matching a name, for manual matching.
@@ -34,7 +35,7 @@ type ArtistCandidateAgent struct {
 }
 
 // ArtistCandidateAgents returns the enabled agents that support manual artist matching,
-// in conf.Server.Agents order.
+// in conf.Server().Agents order.
 func (a *Agents) ArtistCandidateAgents() []ArtistCandidateAgent {
 	var result []ArtistCandidateAgent
 	for _, ea := range a.getEnabledAgentNames() {

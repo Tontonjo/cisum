@@ -25,7 +25,7 @@ var _ = Describe("doctor", func() {
 	// A file-backed DB so specs can corrupt raw pages; a table named like a real FTS
 	// search table so IsFTSCorruptionOnly matches, plus a parent/child pair for FK checks.
 	BeforeEach(func() {
-		ctx = context.Background()
+		ctx = GinkgoT().Context()
 		dbPath = filepath.Join(GinkgoT().TempDir(), "doctor.db")
 		reopen = func() {
 			var err error
@@ -59,7 +59,7 @@ var _ = Describe("doctor", func() {
 		Expect(err).ToNot(HaveOccurred())
 
 		Expect(doctor(ctx, database, out)).To(BeFalse())
-		Expect(out.String()).To(ContainSubstring("navidrome search rebuild"))
+		Expect(out.String()).To(ContainSubstring("cisum search rebuild"))
 	})
 
 	It("points to a backup restore when corruption is not limited to the search index", func() {
@@ -94,7 +94,7 @@ var _ = Describe("doctor", func() {
 		Expect(doctor(ctx, database, out)).To(BeFalse())
 		Expect(out.String()).To(ContainSubstring("Foreign key check reported"))
 		Expect(out.String()).To(ContainSubstring("media_file"))
-		Expect(out.String()).To(ContainSubstring("navidrome scan -f"))
+		Expect(out.String()).To(ContainSubstring("cisum scan -f"))
 		// GC never touches player, share or playqueue, so don't promise a full cleanup.
 		Expect(out.String()).To(ContainSubstring("removed by hand"))
 	})

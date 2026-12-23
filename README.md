@@ -14,7 +14,7 @@
 [![Ko-Fi](https://badgen.net/badge/Buy%20me%20a%20Coffee/Link?icon=buymeacoffee)](https://ko-fi.com/tontonjo)
 [![Infomaniak](https://badgen.net/badge/Infomaniak/Affiliated%20link?icon=K)](https://www.infomaniak.com/goto/fr/home?utm_term=6151f412daf35)
 
-Version: 0.11.9
+Version: 0.12.0
 
 ## Description
 Cisum is a self-hosted music server running in Docker, with a modern web player.  
@@ -26,7 +26,7 @@ It is based on [Navidrome](https://github.com/navidrome/navidrome) and keeps the
 - Modern web player (desktop and mobile), colors follow the album cover
 - Waveform progress bar
 - Synced lyrics (local files, embedded tags, then LRCLIB online)
-- Artist pictures, biography and similar artists
+- Artist pictures, biography, similar artists and missing album covers (Deezer, iTunes, MusicBrainz / Wikipedia, ListenBrainz: no key needed)
 - Playlists: songs whose file disappears are kept and come back automatically
 - Dynamic playlists: built from rules (and / or), sort, limit, rebuilt each time they are opened
 - Rules on MediaMonkey Custom 1 to 10 and on any other tag added from the administration page (run a full scan after adding tags)
@@ -76,6 +76,8 @@ docker pull tontonjo/cisum:latest
 docker stop cisum && docker rm cisum
 ```
 Then run the `docker run` command again: your data stays in the data folder.
+
+> **Update to 0.12.0:** the first start converts the database, which older versions cannot open afterwards. A copy is made first in `data/backup/cisum_before_upgrade_<date>.db`. To go back: stop Cisum, delete `data/cisum.db`, `cisum.db-wal` and `cisum.db-shm`, put the copy in place as `data/cisum.db`, start the previous version. Run a full scan once after the update.
 
 ## Build from source
 ```shell

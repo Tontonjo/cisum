@@ -1,4 +1,4 @@
-// Cisum web player v0.11.4 - Admin dialog: choose which Deezer / Last.fm artist is the right one for a
+// Cisum web player v0.12.0 - Admin dialog: choose which Deezer / MusicBrainz / Last.fm artist is the right one for a
 // local artist, when the automatic match by name picked a homonym (wrong picture or biography).
 import { useEffect, useState } from 'react'
 import {
@@ -18,7 +18,7 @@ const RELOAD_AFTER_MS = [3000, 10000]
 
 const AUTO = 'auto'
 const NONE = 'none'
-// Deezer candidates have an id, Last.fm ones are identified by their exact name
+// Deezer and MusicBrainz candidates have an id, Last.fm ones are identified by their exact name
 const candidateKey = (c) => (c.id ? `id:${c.id}` : `name:${c.name}`)
 const pinKey = (pin) => (!pin ? AUTO : pin.none ? NONE : pin.id ? `id:${pin.id}` : `name:${pin.name}`)
 
@@ -66,7 +66,7 @@ function ProviderSection({ provider, value, onChange }) {
           <Option key={candidateKey(c)} selected={value === candidateKey(c)} onSelect={() => onChange(candidateKey(c))}
             avatar={<Avatar src={c.imageUrl} alt="">{c.name.slice(0, 1)}</Avatar>}
             primary={c.name}
-            secondary={c.current ? 'Current choice' : candidateDetails(c, agent) || (c.mbid ? 'MusicBrainz id known' : null)}
+            secondary={c.current ? 'Current choice' : c.details || candidateDetails(c, agent) || (c.mbid ? 'MusicBrainz id known' : null)}
             href={c.url} />
         ))}
         {!shown.length && !error && (
@@ -159,7 +159,7 @@ export default function ArtistMatchDialog({ artist, open, onClose }) {
         {(!data || !ready) && !error && <Box sx={{ display: 'grid', placeItems: 'center', py: 4 }}><CircularProgress /></Box>}
         {error && <Alert severity="error">{error.message}</Alert>}
         {data && !providers.length && (
-          <Alert severity="info">No online service supporting this is enabled (Deezer or Last.fm).</Alert>
+          <Alert severity="info">No online service supporting this is enabled (Deezer, MusicBrainz or Last.fm).</Alert>
         )}
         {ready && providers.map((p) => (
           <ProviderSection key={p.agent} provider={p} value={values[p.agent] || AUTO}

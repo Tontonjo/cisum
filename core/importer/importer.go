@@ -12,8 +12,8 @@ import (
 	"time"
 	"unicode"
 
-	. "github.com/Masterminds/squirrel"
 	"github.com/navidrome/navidrome/db"
+	. "github.com/navidrome/navidrome/db/sqlb"
 	"github.com/navidrome/navidrome/log"
 	"github.com/navidrome/navidrome/model"
 	"github.com/navidrome/navidrome/model/request"
@@ -547,7 +547,7 @@ func importPlayCounts(ctx context.Context, idx *index, target model.User, songs 
 on conflict (user_id, item_id, item_type) do update set
   play_count = max(annotation.play_count, excluded.play_count),
   play_date = case when excluded.play_date is null then annotation.play_date
-                   else max(ifnull(annotation.play_date, ''), excluded.play_date) end`
+                   else max(ifnull(annotation.play_date, 0), excluded.play_date) end`
 	tx, err := db.Db().BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -556,7 +556,7 @@ on conflict (user_id, item_id, item_type) do update set
 		for id, a := range m {
 			var last any
 			if !a.last.IsZero() {
-				last = a.last
+				last = a.last.UnixMilli() // times are stored as Unix milliseconds since 0.12.0
 			}
 			if _, err := tx.ExecContext(ctx, upsert, target.ID, id, kind, a.count, last); err != nil {
 				_ = tx.Rollback()
